@@ -11,7 +11,7 @@ För att genomföra e-publiceringen går du till sidan:
 <%= espikning_gupea_url %>
 Logga in med ditt GU-konto.
 
-Din avhandling kommer att få följande länk när den är e-publicerad:
+Din avhandling kommer att få följande länk (Handle-ID) när den är e-publicerad:
 http://hdl.handle.net/<%= handle %>
 
 När du loggar in i GUPEA finns din avhandling under rubriken "Dina registreringar".
@@ -46,7 +46,7 @@ To start the e-publishing process go to:
 <%= espikning_gupea_url %>
 Log in with your GU account.
 
-Your thesis will be assigned a unique URL:
+Your thesis will be assigned a unique URL (Handle-ID):
 http://hdl.handle.net/<%= handle %>
 
 When you log in to GUPEA you will find your thesis under "Your Submissions".
