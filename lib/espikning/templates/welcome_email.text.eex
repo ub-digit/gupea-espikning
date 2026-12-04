@@ -5,7 +5,7 @@ Information inför publiceringen av din doktorsavhandling "<%= espikning.title %
 (NB! This letter contains information how to e-publish your doctoral thesis "<%= espikning.title %>" in GUPEA. For an English version, please see below.)
 
 OBS!
-För att e-publicera måste du ha tillgång till din avhandling och spikbladet i pdf-format. Den e-publicerade avhandlingen ska vara identisk med den tryckta upplagan. För sammanläggningsavhandlingar gäller: pdf-filen ska endast bestå av kappan/ramberättelsen och inte artiklarna. En handläggare på institutionen eller fakultetskansliet kommer att granska registreringen några dagar innan spikningsdagen. Avhandlingen görs publikt tillgänglig på spikdagen.
+För att e-publicera måste du ha tillgång till din avhandling i pdf-format. Om du har du ett spikblad ska du ha även detta i pdf-format. Den e-publicerade avhandlingen ska vara identisk med den tryckta upplagan. För sammanläggningsavhandlingar gäller: pdf-filen ska endast bestå av kappan/ramberättelsen och inte artiklarna. En handläggare på institutionen eller fakultetskansliet kommer att granska registreringen några dagar innan spikningsdagen. Avhandlingen görs publikt tillgänglig på spikdagen.
 
 För att genomföra e-publiceringen går du till sidan:
 <%= espikning_gupea_url %>
@@ -36,11 +36,11 @@ GUPEA-support, Göteborgs universitetsbibliotek
 
 Instructions for E-publishing a PhD Thesis in GUPEA:
 
-Please note! In order to e-publish, your thesis and abstract ("spikbladet") must be available as a pdf file. The e-published thesis must be identical to the printed version.
+Please note! To publish your thesis electronically, you must have access to your thesis in PDF format. If you have a separate notification of public defence (spikblad), this must also be available in PDF format. The electronically published thesis must be identical to the printed version.
 
-E-publication of a thesis based on a number of scientific articles is limited to include only the summary section of the thesis, the thesis frame, and the abstract sheet. In order to e-publish you need to have this section of your thesis available in pdf file as well as the abstract sheet.
+For compilation theses, the PDF file must contain only the introductory summary (kappa), excluding the individual articles.
 
-An administrator at the department or the faculty will supervise your registration a few days before the nailing. Your thesis will be made available to the public on the same day that you nail your thesis.
+An administrator at the department or faculty office will review the registration a few days before the official date of notification (spikning). The thesis will be made publicly available on that date.
 
 To start the e-publishing process go to:
 <%= espikning_gupea_url %>
