@@ -5,7 +5,7 @@ Information inför publiceringen av din doktorsavhandling "<%= espikning.title %
 (NB! This letter contains information how to e-publish your doctoral thesis "<%= espikning.title %>" in GUPEA. For an English version, please see below.)
 
 OBS!
-För att e-publicera måste du ha tillgång till din avhandling i pdf-format. Om du har du ett spikblad ska du ha även detta i pdf-format. Den e-publicerade avhandlingen ska vara identisk med den tryckta upplagan. För sammanläggningsavhandlingar gäller: pdf-filen ska endast bestå av kappan/ramberättelsen och inte artiklarna. En handläggare på institutionen eller fakultetskansliet kommer att granska registreringen några dagar innan spikningsdagen. Avhandlingen görs publikt tillgänglig på spikdagen.
+För att e-publicera måste du ha tillgång till din avhandling i pdf-format. Om du har ett spikblad ska du ha även detta i pdf-format. Den e-publicerade avhandlingen ska vara identisk med den tryckta upplagan. För sammanläggningsavhandlingar gäller: pdf-filen ska endast bestå av kappan/ramberättelsen och inte artiklarna. En handläggare på institutionen eller fakultetskansliet kommer att granska registreringen några dagar innan spikningsdagen. Avhandlingen görs publikt tillgänglig på spikdagen.
 
 För att genomföra e-publiceringen går du till sidan:
 <%= espikning_gupea_url %>
