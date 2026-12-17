@@ -11,60 +11,121 @@ defmodule Espikning.Espikningar do
     ES.validated_changeset(espikning, attrs)
   end
 
-  def create_espikning(
-    %{
-      collection_uuid: collection_uuid,
-      title: title,
-      firstname: firstname,
-      lastname: lastname,
-      email: _email
-    } = params
-  ) do
-    with {:ok, %{"uuid" => eperson_uuid}, eperson_exists} <- find_or_create_eperson(params),
-      {:ok, _policy} <- find_or_create_eperson_policy(
-        eperson_uuid,
-        collection_uuid,
-        "ADD"
-      ),
-      {:ok, %{"id" => workspace_item_id}} <- DSpaceAPI.create_workspace_item(collection_uuid),
-      {:ok, %{"uuid" => item_uuid}} <- DSpaceAPI.get_workspace_item_item(workspace_item_id),
-      {:ok, _result} <- DSpaceDB.set_item_submitter(item_uuid, eperson_uuid),
-      {:ok, item_handle} <- DSpaceDB.create_item_handle(item_uuid),
-      {:ok, _hmmm} <- DSpaceAPI.set_item_metadata(
-        item_uuid, %{
-          "dc.title" => title,
-          "dc.contributor.author" => "#{lastname}, #{firstname}",
-        },
-        "add"
-      ),
-      #{:ok, hmm2} <- DSpaceAPI.set_item_data(item_uuid, %{"/submitter" => eperson_uuid}, "replace"),
-      {:ok, _policies} <- DSpaceAPI.create_eperson_policies(eperson_uuid, item_uuid)
-    do
-      edit_path = "/submit/#{collection_uuid}/#{workspace_item_id}"
-      {:ok, item_handle, edit_path, eperson_exists}
+  def db, do: Application.get_env(:espikning, :dspace_db, DSpaceDB)
+
+  def create_espikning(%{collection_uuid: collection} = params) do
+    with {:ok, {eperson, exists?}} <- find_or_create_eperson(params),
+         :ok <- ensure_collection_access(eperson, collection),
+         {:ok, workspace} <-
+           step(:create_workspace, %{}, fn ->
+             DSpaceAPI.create_workspace_item(collection)
+           end),
+         {:ok, id} <- workspace_id(workspace) do
+      populate_draft(%{workspace_id: id}, eperson, params, exists?)
     end
   end
 
-  def find_or_create_eperson(%{email: email} = params) do
-    case DSpaceAPI.find_eperson_by_email(email) do
-      {:ok, nil} ->
-        case DSpaceAPI.create_eperson(params) do
-          {:ok, eperson} -> {:ok, eperson, false}
-          error -> error
-        end
-      {:ok, eperson} -> {:ok, eperson, true}
+  defp workspace_id(%{"id" => id}) when is_integer(id) and id > 0, do: {:ok, id}
+
+  defp workspace_id(%{"id" => id}) when is_binary(id) do
+    case Integer.parse(id) do
+      {number, ""} when number > 0 -> {:ok, number}
+      _ -> failure(:create_workspace, %{}, :invalid_response)
     end
   end
 
-  def find_or_create_eperson_policy(eperson_uuid, resource_uuid, action) do
-    case DSpaceAPI.search_eperson_policies(eperson_uuid, resource_uuid) do
-      {:ok, policies} ->
-        case Enum.find(policies, nil, fn policy -> policy["action"] === action end) do
-          nil ->
-            DSpaceAPI.create_eperson_policy(eperson_uuid, resource_uuid, action)
-          policy ->
-            {:ok, policy}
-        end
+  defp workspace_id(_), do: failure(:create_workspace, %{}, :invalid_response)
+
+  defp populate_draft(draft, eperson, params, exists?) do
+    metadata = %{
+      "dc.title" => params.title,
+      "dc.contributor.author" => "#{params.lastname}, #{params.firstname}"
+    }
+
+    with {:ok, item} <-
+           step(:get_item, draft, fn ->
+             DSpaceAPI.get_workspace_item_item(draft.workspace_id)
+           end),
+         {:ok, uuid} <- uuid(item, :get_item, draft),
+         draft = Map.put(draft, :item_uuid, uuid),
+         {:ok, _} <-
+           step(:set_submitter, draft, fn -> db().set_item_submitter(uuid, eperson) end),
+         {:ok, handle} <- step(:create_handle, draft, fn -> db().create_item_handle(uuid) end),
+         draft = Map.put(draft, :handle, handle),
+         {:ok, _} <-
+           step(:metadata, draft, fn -> DSpaceAPI.set_item_metadata(uuid, metadata, "add") end),
+         {:ok, _} <-
+           step(:item_policies, draft, fn -> DSpaceAPI.create_eperson_policies(eperson, uuid) end) do
+      {:ok, draft, "/submit/#{params.collection_uuid}/#{draft.workspace_id}", exists?}
     end
+  end
+
+  defp find_or_create_eperson(params) do
+    with {:ok, existing} <-
+           step(:lookup_eperson, %{}, fn -> DSpaceAPI.find_eperson_by_email(params.email) end) do
+      if existing do
+        with {:ok, id} <- uuid(existing, :lookup_eperson, %{}), do: {:ok, {id, true}}
+      else
+        with {:ok, created} <-
+               step(:create_eperson, %{}, fn -> DSpaceAPI.create_eperson(params) end),
+             {:ok, id} <- uuid(created, :create_eperson, %{}),
+             do: {:ok, {id, false}}
+      end
+    end
+  end
+
+  defp uuid(%{"uuid" => value}, step, draft) when is_binary(value) do
+    case Ecto.UUID.cast(value) do
+      {:ok, uuid} -> {:ok, uuid}
+      :error -> failure(step, draft, :invalid_response)
+    end
+  end
+
+  defp uuid(_, step, draft), do: failure(step, draft, :invalid_response)
+
+  defp ensure_collection_access(eperson, collection) do
+    with {:ok, policies} <-
+           step(:lookup_policies, %{}, fn ->
+             DSpaceAPI.search_eperson_policies(eperson, collection)
+           end) do
+      if Enum.any?(policies, &match?(%{"action" => "ADD"}, &1)) do
+        :ok
+      else
+        with {:ok, _} <-
+               step(:collection_policy, %{}, fn ->
+                 DSpaceAPI.create_eperson_policy(eperson, collection, "ADD")
+               end),
+             do: :ok
+      end
+    end
+  end
+
+  def deliver_welcome(draft, deliver) do
+    case deliver.() do
+      {:ok, _} -> :ok
+      _ -> failure(:welcome_email, draft, :delivery_failed)
+    end
+  rescue
+    _ -> failure(:welcome_email, draft, :delivery_failed)
+  end
+
+  defp step(name, draft, run) do
+    case run.() do
+      {:ok, _} = success ->
+        success
+
+      {:error, %{stage: stage, kind: kind, status: status}} ->
+        {:error, %{step: name, draft: draft, stage: stage, kind: kind, status: status}}
+
+      {:error, reason} when is_atom(reason) ->
+        failure(name, draft, reason)
+    end
+  rescue
+    _ in [Postgrex.Error, DBConnection.ConnectionError, Ecto.QueryError] ->
+      failure(name, draft, :database)
+  end
+
+  defp failure(step, draft, kind) do
+    {:error, %{step: step, draft: draft, kind: kind, status: nil, stage: nil}}
   end
 end
