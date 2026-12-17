@@ -7,18 +7,21 @@ defmodule Espikning.Application do
 
   @impl true
   def start(_type, _args) do
-    children = [
-      EspikningWeb.Telemetry,
-      Espikning.Repo,
-      {DNSCluster, query: Application.get_env(:espikning, :dns_cluster_query) || :ignore},
-      {Phoenix.PubSub, name: Espikning.PubSub},
-      Espikning.DSpaceAPI.Client,
+    repo = if Espikning.Espikningar.db() == Espikning.DSpaceDB, do: [Espikning.Repo], else: []
 
-      # Start a worker by calling: Espikning.Worker.start_link(arg)
-      # {Espikning.Worker, arg},
-      # Start to serve requests, typically the last entry
-      EspikningWeb.Endpoint
-    ]
+    children =
+      [EspikningWeb.Telemetry] ++
+        repo ++
+        [
+          {DNSCluster, query: Application.get_env(:espikning, :dns_cluster_query) || :ignore},
+          {Phoenix.PubSub, name: Espikning.PubSub},
+          Espikning.DSpaceAPI.Client,
+
+          # Start a worker by calling: Espikning.Worker.start_link(arg)
+          # {Espikning.Worker, arg},
+          # Start to serve requests, typically the last entry
+          EspikningWeb.Endpoint
+        ]
 
     # See https://hexdocs.pm/elixir/Supervisor.html
     # for other strategies and supported options
