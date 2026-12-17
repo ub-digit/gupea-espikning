@@ -1,14 +1,35 @@
 defmodule Espikning.DSpaceAPI.Client do
+  @moduledoc """
+  Sends DSpace REST requests through a shared service account.
+
+  The GenServer starts without a session and logs in on the first request.
+  It keeps the JWT and CSRF token in memory across calls. A 401 triggers
+  a fresh login. An explicit CSRF rejection normally requires only a new
+  CSRF token. Queued callers reuse the resulting session.
+
+  Endpoints are relative to the configured API base URL. Requests return
+  `{:ok, body}`, `{:ok, :no_content}` for HTTP 204, or `{:error, details}`.
+  Error details include the stage, kind and HTTP status when available.
+  """
+
   use GenServer
 
+  @doc false
   def start_link(_opts), do: GenServer.start_link(__MODULE__, nil, name: __MODULE__)
 
   @impl true
   def init(nil), do: {:ok, nil}
 
+  @doc "Fetches a DSpace resource with optional query parameters."
   def get(endpoint, params \\ []), do: request(:get, endpoint, params, [])
 
   for method <- [:post, :patch, :put] do
+    @doc """
+    Sends a #{String.upcase(to_string(method))} request with optional query parameters.
+
+    The default `:json` format encodes the supplied data. Use `:uri_list` to
+    send an already formatted `text/uri-list` body.
+    """
     def unquote(method)(endpoint, data, params \\ [], format \\ :json) do
       body =
         case format do
@@ -21,12 +42,12 @@ defmodule Espikning.DSpaceAPI.Client do
   end
 
   defp request(method, endpoint, params, body) do
-    # Each HTTP exchange has its own timeout. Don't abandon a queued write during login.
+    # A finite call timeout includes queue time and login. It can expire while
+    # the GenServer still goes on to write to DSpace. Wait for the result here
+    # and let Req enforce connection and receive timeouts on each HTTP exchange.
     GenServer.call(__MODULE__, [method: method, url: endpoint, params: params] ++ body, :infinity)
   end
 
-  # Keep login, refresh and the original request in one call. Queued callers
-  # observe the updated session, even when the previous JWT has just expired.
   @impl true
   def handle_call(opts, _from, session) do
     config = Application.get_env(:espikning, __MODULE__, [])
@@ -41,6 +62,8 @@ defmodule Espikning.DSpaceAPI.Client do
     end
   end
 
+  # A nil session means we need to log in. Login has its own CSRF retry,
+  # independent of the single retry allowed for the original API request.
   defp execute(config, opts, nil, retry?) do
     with {:ok, csrf} <- fetch_csrf(config),
          {:ok, session} <- login(config, csrf, true) do
@@ -56,6 +79,7 @@ defmodule Espikning.DSpaceAPI.Client do
 
     case send_request(config, request, :request) do
       {:ok, response} ->
+        # DSpace can rotate the CSRF token even when it rejects the request.
         refreshed = %{session | csrf: csrf_token(response) || session.csrf}
 
         cond do
@@ -128,6 +152,7 @@ defmodule Espikning.DSpaceAPI.Client do
     end
   end
 
+  # DSpace checks the request header against the cookie. Keep them in sync.
   defp csrf_headers(token) do
     [{"x-xsrf-token", token}, {"cookie", "DSPACE-XSRF-COOKIE=" <> token}]
   end
@@ -150,6 +175,8 @@ defmodule Espikning.DSpaceAPI.Client do
     end
   end
 
+  # A 403 alone may indicate insufficient permissions. Only replay a request
+  # when DSpace explicitly reports that CSRF validation blocked it.
   defp csrf_rejected?(%{
          status: 403,
          body: %{"message" => "Access is denied. Invalid CSRF token."}
@@ -161,6 +188,8 @@ defmodule Espikning.DSpaceAPI.Client do
   defp send_request(config, opts, stage) do
     base = Req.new(Keyword.get(config, :req_options, []))
 
+    # A transport failure can occur after DSpace has committed a write.
+    # Disable automatic retries so only the explicit rejection paths retry.
     case Req.request(
            base,
            opts ++
