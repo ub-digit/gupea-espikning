@@ -135,3 +135,26 @@ if config_env() == :prod do
   #
   # See https://hexdocs.pm/swoosh/Swoosh.html#module-installation for details.
 end
+
+# Integration runs must never inherit development endpoints or credentials.
+if config_env() == :test and System.get_env("ESPIKNING_INTEGRATION") == "1" do
+  config :espikning, dspace_db: Espikning.DSpaceDB
+
+  config :espikning, Espikning.Repo,
+    hostname: "127.0.0.1",
+    port: 15432,
+    database: "espikning_test",
+    username: "espikning_test",
+    password: "fixture_password",
+    pool_size: 2
+
+  config :espikning, Espikning.DSpaceAPI.Client,
+    api_base_url: "http://127.0.0.1:18080/server/api",
+    username: "admin@example.test",
+    password: "fixture_admin"
+
+  config :espikning, Espikning.Mailer,
+    adapter: Swoosh.Adapters.SMTP,
+    relay: "127.0.0.1",
+    port: 11025
+end

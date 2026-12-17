@@ -1,0 +1,34 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")/../.."
+export MIX_ENV=test ESPIKNING_INTEGRATION=1
+export DSPACE_FRONTEND_BASE_URL=http://127.0.0.1:14000
+project=gupea-espikning-integration
+
+compose() {
+  docker compose -p "$project" -f docker/integration/compose.yml "$@"
+}
+
+start_stack() {
+  compose up -d --wait --wait-timeout 360
+  compose run --rm --no-deps create-admin
+  mix run docker/integration/seed.exs
+}
+
+run_tests() {
+  mix test --only integration test/integration "$@"
+}
+
+case "${1:-}" in
+  up) start_stack ;;
+  test) shift; run_tests "$@" ;;
+  down) compose down ;;
+  reset) compose down -v; start_stack ;;
+  check)
+    project="$project-check-$$"
+    trap 'compose down -v' EXIT
+    start_stack
+    run_tests
+    ;;
+  *) echo "Usage: $0 up|test|down|reset|check" >&2; exit 2 ;;
+esac

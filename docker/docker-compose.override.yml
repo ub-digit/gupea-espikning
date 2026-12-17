@@ -9,6 +9,14 @@ services:
       DB_PASSWORD: '${DB_PASSWORD}'
     volumes:
       - "../:/app"
+      # Keep container dependencies and compiled artifacts separate from host Mix.
+      - espikning_build:/app/_build
+      - espikning_deps:/app/deps
+
+volumes:
+  espikning_build:
+  espikning_deps:
+
 networks:
   default:
     name: gupea_dspace-net

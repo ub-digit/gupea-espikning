@@ -1,0 +1,109 @@
+defmodule Espikning.SubmissionIntegrationTest do
+  use EspikningWeb.ConnCase, async: false
+  alias Espikning.{DSpaceDB, Espikningar, Integration, Repo}
+  @moduletag :integration
+
+  setup_all do
+    admin = Integration.verify!()
+
+    {_, collection, _, _, _} =
+      Enum.find(DSpaceDB.list_collections(), &(elem(&1, 3) == "Doctoral theses in medicine"))
+
+    {:ok, admin: admin, collection: collection}
+  end
+
+  defp submit(context, email, exists?) do
+    params = %{
+      collection_uuid: context.collection,
+      email: email,
+      firstname: "Åsa",
+      lastname: "Öberg",
+      title: "Göteborg #{Ecto.UUID.generate()}"
+    }
+
+    assert {:ok, draft, _path, ^exists?} = Espikningar.create_espikning(params)
+    user = Integration.person(context.admin, email)
+    assert user["canLogIn"]
+    item = Integration.get(context.admin, "/core/items/#{draft.item_uuid}")
+    assert item["handle"] == draft.handle
+    assert hd(item["metadata"]["dc.title"])["value"] == params.title
+    assert hd(item["metadata"]["dc.contributor.author"])["value"] == "Öberg, Åsa"
+
+    assert Integration.get(
+             context.admin,
+             "/submission/workspaceitems/#{draft.workspace_id}/submitter"
+           )["uuid"] == user["uuid"]
+
+    assert [%{"action" => "ADD"}] =
+             Integration.policies(context.admin, user["uuid"], context.collection)
+
+    policies = Integration.policies(context.admin, user["uuid"], draft.item_uuid)
+    assert Enum.all?(policies, &(&1["policyType"] == "TYPE_SUBMISSION"))
+
+    assert Enum.sort(Enum.map(policies, & &1["action"])) == [
+             "ADD",
+             "OBSOLETE (DELETE)",
+             "READ",
+             "REMOVE",
+             "WRITE"
+           ]
+
+    draft
+  end
+
+  test "a new account receives ownership without a local password", context do
+    email = "#{Ecto.UUID.generate()}@example.test"
+    assert is_nil(Integration.person(context.admin, email))
+    submit(context, email, false)
+
+    assert %{rows: [[nil]]} =
+             Repo.query!("SELECT password FROM eperson WHERE email = $1", [email])
+  end
+
+  test "an existing submitter can upload and remove a file", context do
+    email = "authorized@example.test"
+    draft = submit(context, email, true)
+    student = Integration.login(email, "fixture_student")
+    path = "/submission/workspaceitems/#{draft.workspace_id}"
+    outsider = Integration.login("unauthorized@example.test", "fixture_student")
+    assert Integration.status(outsider, path) == 403
+
+    Integration.request(student, :post, path,
+      form_multipart: [file: {"test document", filename: "thesis.txt"}]
+    )
+
+    assert [_] = Integration.get(student, path)["sections"]["upload"]["files"]
+
+    Integration.request(student, :patch, path,
+      json: [%{op: "remove", path: "/sections/upload/files/0"}]
+    )
+
+    assert Integration.get(student, path)["sections"]["upload"]["files"] in [nil, []]
+  end
+
+  test "the controller sends the same Handle shown to staff through Mailpit", context do
+    title = "Integration #{Ecto.UUID.generate()}"
+
+    params = %{
+      collection_id: context.collection <> "|Doctoral theses in medicine",
+      email: "existing@example.test",
+      firstname: "Test",
+      lastname: "Student",
+      title: title
+    }
+
+    page =
+      post(context.conn, ~p"/create", %{espikning: params})
+      |> html_response(200)
+      |> LazyHTML.from_document()
+
+    [handle] = Regex.run(~r{2077/[0-9]+}, LazyHTML.text(page))
+
+    mailbox = Req.new(base_url: "http://127.0.0.1:18025/api/v1", redirect: false)
+    [latest | _] = Req.get!(mailbox, url: "/messages").body["messages"]
+    message = Req.get!(mailbox, url: "/message/" <> latest["ID"]).body
+    assert [%{"Address" => "existing@example.test"}] = message["To"]
+    assert message["Text"] =~ title
+    assert message["Text"] =~ "hdl.handle.net/" <> handle
+  end
+end

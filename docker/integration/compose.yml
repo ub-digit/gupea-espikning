@@ -1,0 +1,70 @@
+name: gupea-espikning-integration
+
+x-backend: &backend
+  image: docker.ub.gu.se/dspace:dspace-10_x-release-2026.12.003
+  environment:
+    dspace__P__name: GUPEA Espikning Integration Test
+    dspace__P__server__P__url: http://127.0.0.1:18080/server
+    db__P__url: jdbc:postgresql://postgres:5432/espikning_test
+    db__P__username: espikning_test
+    db__P__password: fixture_password
+    solr__P__server: http://solr:8983/solr
+    mail__P__server: mailpit
+    mail__P__server__P__port: 1025
+    mail__P__from__P__address: repository@example.test
+    handle__P__prefix: "2077"
+    identifiers__P__submission__P__register: "false"
+
+services:
+  postgres:
+    image: postgres:15@sha256:3b20550d48c2ef3e63b1ad306b2189e13cea84344278a91d40ad1ece79ccea81
+    environment:
+      POSTGRES_DB: espikning_test
+      POSTGRES_USER: espikning_test
+      POSTGRES_PASSWORD: fixture_password
+    ports: ["127.0.0.1:15432:5432"]
+    volumes: [database:/var/lib/postgresql/data]
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "localhost", "-U", "espikning_test"]
+      interval: 3s
+      retries: 30
+
+  solr:
+    image: docker.ub.gu.se/dspace-solr:dspace-10_x-release-2026.12.001
+    volumes: [index:/var/solr]
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://localhost:8983/solr/search/admin/ping"]
+      interval: 5s
+      retries: 30
+
+  mailpit:
+    image: axllent/mailpit@sha256:1c0beb8db617aa61841cfcbb166529a6c246f606059038e3b0bf08d609fbfb3d
+    ports: ["127.0.0.1:18025:8025", "127.0.0.1:11025:1025"]
+
+  dspace:
+    <<: *backend
+    depends_on:
+      postgres: {condition: service_healthy}
+      solr: {condition: service_healthy}
+      mailpit: {condition: service_started}
+    ports: ["127.0.0.1:18080:8080"]
+    volumes: [assets:/dspace/assetstore]
+    entrypoint: ["/bin/bash", "-ec", "/dspace/bin/dspace database migrate && exec java -jar /dspace/webapps/server-boot.jar"]
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://localhost:8080/server/api"]
+      interval: 5s
+      timeout: 5s
+      retries: 60
+
+  create-admin:
+    <<: *backend
+    profiles: [init]
+    depends_on:
+      dspace: {condition: service_healthy}
+    entrypoint: ["/dspace/bin/dspace", "create-administrator", "-e", "admin@example.test",
+                 "-f", "Test", "-l", "Administrator", "-p", "fixture_admin", "-c", "en"]
+
+volumes:
+  database:
+  index:
+  assets:
