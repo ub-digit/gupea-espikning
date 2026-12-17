@@ -1,0 +1,30 @@
+<Layouts.app flash={@flash}>
+  <section id="submission-failure" role="alert" class="space-y-4">
+    <%= cond do %>
+      <% @failure.step == :welcome_email -> %>
+        <h2 id="mail-failure" class="text-xl font-semibold">Utkastet är skapat</h2>
+        <p>
+          Det gick inte att bekräfta att välkomstbrevet skickades. Kontrollera utskicket innan du skickar brevet igen.
+        </p>
+      <% Map.has_key?(@draft, :workspace_id) -> %>
+        <h2 id="partial-draft" class="text-xl font-semibold">Utkastet är påbörjat</h2>
+        <p>Kontakta GUPEA-supporten med uppgifterna nedan för att slutföra registreringen.</p>
+      <% @failure.step == :create_workspace -> %>
+        <h2 class="text-xl font-semibold">Utkastet kunde inte bekräftas</h2>
+        <p>Kontrollera med GUPEA-supporten om ett utkast redan har skapats.</p>
+      <% true -> %>
+        <h2 class="text-xl font-semibold">Registreringen avbröts före utkastet</h2>
+        <p>Kontakta GUPEA-supporten med uppgifterna nedan.</p>
+    <% end %>
+    <p :if={@draft != %{} or @failure.step == :create_workspace} class="font-semibold">
+      Skapa inte ett nytt utkast.
+    </p>
+    <div class="space-y-1 break-words rounded-lg bg-slate-100 p-4 text-sm text-slate-900">
+      <p>Steg · {@failure.step} {@failure.stage}</p>
+      <p>Fel · {@failure.kind} <span :if={@failure.status}>(HTTP {@failure.status})</span></p>
+      <p :if={@draft[:workspace_id]} id="workspace-id">Utkast · {@draft.workspace_id}</p>
+      <p :if={@draft[:item_uuid]} id="item-uuid">Item UUID · {@draft.item_uuid}</p>
+      <p :if={@draft[:handle]} id="draft-handle">Handle · {@draft.handle}</p>
+    </div>
+  </section>
+</Layouts.app>
