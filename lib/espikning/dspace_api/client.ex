@@ -1,163 +1,198 @@
 defmodule Espikning.DSpaceAPI.Client do
   use GenServer
 
-  require Logger
-
-  @connect_timeout 100000
+  def start_link(_opts), do: GenServer.start_link(__MODULE__, nil, name: __MODULE__)
 
   @impl true
-  def init(:ok) do
-    {:ok, %{}}
+  def init(nil), do: {:ok, nil}
+
+  def get(endpoint, params \\ []), do: request(:get, endpoint, params, [])
+
+  for method <- [:post, :patch, :put] do
+    def unquote(method)(endpoint, data, params \\ [], format \\ :json) do
+      body =
+        case format do
+          :json -> [json: data]
+          :uri_list -> [body: data, headers: [{"content-type", "text/uri-list"}]]
+        end
+
+      request(unquote(method), endpoint, params, body)
+    end
   end
 
-  def start_link(_init_arg) do
-    GenServer.start_link(__MODULE__, :ok, name: __MODULE__)
+  defp request(method, endpoint, params, body) do
+    # Each HTTP exchange has its own timeout. Don't abandon a queued write during login.
+    GenServer.call(__MODULE__, [method: method, url: endpoint, params: params] ++ body, :infinity)
   end
 
-  def post(endpoint, data, params \\ []), do: do_request({:post, endpoint, data, params, :json})
-  def post(endpoint, data, params, format), do: do_request({:post, endpoint, data, params, format})
+  # Keep login, refresh and the original request in one call. Queued callers
+  # observe the updated session, even when the previous JWT has just expired.
+  @impl true
+  def handle_call(opts, _from, session) do
+    config = Application.get_env(:espikning, __MODULE__, [])
 
-  def patch(endpoint, data, params \\ []), do: do_request({:patch, endpoint, data, params, :json})
-  def patch(endpoint, data, params, format), do: do_request({:patch, endpoint, data, params, format})
+    if Enum.all?([:api_base_url, :username, :password], fn key ->
+         is_binary(config[key]) and config[key] != ""
+       end) do
+      {result, session} = execute(config, opts, session, true)
+      {:reply, result, session}
+    else
+      {:reply, error(:login, :configuration), nil}
+    end
+  end
 
-  def put(endpoint, data, params \\ []), do: do_request({:put, endpoint, data, params, :json})
-  def put(endpoint, data, params, format), do: do_request({:put, endpoint, data, params, format})
+  defp execute(config, opts, nil, retry?) do
+    with {:ok, csrf} <- fetch_csrf(config),
+         {:ok, session} <- login(config, csrf, true) do
+      execute(config, opts, session, retry?)
+    else
+      {:error, _} = error -> {error, nil}
+    end
+  end
 
-  def get(endpoint, params \\ []), do: do_request({:get, endpoint, params})
+  defp execute(config, opts, session, retry?) do
+    headers = [{"authorization", "Bearer " <> session.jwt} | csrf_headers(session.csrf)]
+    request = Keyword.update(opts, :headers, headers, &(headers ++ &1))
 
-  defp do_request(request, try_authenticate \\ true) do
-    case GenServer.call(__MODULE__, request, @connect_timeout) do
-      {:ok, response_json} -> {:ok, response_json}
-      {:error, :unauthenticated} when try_authenticate  ->
-        case GenServer.call(__MODULE__, :authenticate, @connect_timeout) do
-          {:ok, _jwt, _csrf} ->
-            do_request(request, false)
-          {:error, reason} ->
-            # Currently the only error returned
-            if reason == :invalid_credentials do
-              Logger.error("Invalid credentials when trying to authenticate")
+    case send_request(config, request, :request) do
+      {:ok, response} ->
+        refreshed = %{session | csrf: csrf_token(response) || session.csrf}
+
+        cond do
+          response.status == 204 ->
+            {{:ok, :no_content}, refreshed}
+
+          response.status in 200..299 ->
+            {{:ok, response.body}, refreshed}
+
+          response.status == 401 and retry? ->
+            execute(config, opts, nil, false)
+
+          response.status == 401 ->
+            {error(:request, :unauthenticated, 401), nil}
+
+          csrf_rejected?(response) and retry? ->
+            case refresh_csrf(config, response) do
+              {:ok, token} -> execute(config, opts, %{session | csrf: token}, false)
+              {:error, _} = failure -> {failure, nil}
             end
-            {:error, reason}
+
+          true ->
+            {http_error(:request, response), refreshed}
         end
-      {:error, :unauthenticated} ->
-        Logger.error("Unauthenticated despite successfull authentication")
-        {:error, :unauthenticated}
-      {:error, %Req.Response{status: status}} ->
-        Logger.error("Invalid http status: #{status}")
-        {:error, {:invalid_status, status}} #??
-      {:error, reason} when is_exception(reason) ->
-        message = Exception.message(reason)
-        Logger.error("Exception during request: #{message}")
-        {:error, reason}
+
+      {:error, _} = failure ->
+        {failure, session}
     end
   end
 
-  defp auth_headers(csrf_token, jwt) do
-    [
-      {"X-XSRF-TOKEN", csrf_token},
-      {"COOKIE", "DSPACE-XSRF-COOKIE=#{csrf_token}"},
-      {"AUTHORIZATION", "Bearer #{jwt}"}
-    ]
+  defp fetch_csrf(config) do
+    with {:ok, response} <- send_request(config, [method: :get, url: "/security/csrf"], :csrf) do
+      cond do
+        response.status not in 200..299 -> http_error(:csrf, response)
+        token = csrf_token(response) -> {:ok, token}
+        true -> error(:csrf, :missing_csrf, response.status)
+      end
+    end
   end
 
-  @impl true
-  def handle_call(:authenticate, _from, _state) do
-    response = Req.get!(base_req(), url: "/security/csrf")
-    [csrf_token] = response.headers["dspace-xsrf-token"]
-
-    response = Req.post!(
-      base_req(),
+  defp login(config, csrf, retry?) do
+    opts = [
+      method: :post,
       url: "/authn/login",
-      headers: [
-        {"X-XSRF-TOKEN", csrf_token},
-        {"DSPACE-XSRF-TOKEN", csrf_token}, # DEnna tas bort
-        {"COOKIE", "DSPACE-XSRF-COOKIE=#{csrf_token};XSRF-TOKEN=#{csrf_token};"}
-      ],
-      form: [
-        user: config(:username),
-        password: config(:password)
-      ]
-    )
+      headers: csrf_headers(csrf),
+      form: [user: config[:username], password: config[:password]]
+    ]
 
-    case response.headers["authorization"] do
-      ["Bearer " <> jwt] ->
-        {:reply, {:ok, csrf_token, jwt}, %{csrf: csrf_token, jwt: jwt}}
-      _ ->
-        {:reply, {:error, :invalid_credentials}, %{}}
+    with {:ok, response} <- send_request(config, opts, :login) do
+      cond do
+        csrf_rejected?(response) and retry? ->
+          with {:ok, token} <- refresh_csrf(config, response), do: login(config, token, false)
+
+        response.status not in 200..299 ->
+          http_error(:login, response)
+
+        true ->
+          case Req.Response.get_header(response, "authorization") do
+            ["Bearer " <> jwt] ->
+              if valid_token?(jwt) do
+                {:ok, %{csrf: csrf_token(response) || csrf, jwt: jwt}}
+              else
+                error(:login, :invalid_bearer, response.status)
+              end
+
+            _ ->
+              error(:login, :invalid_bearer, response.status)
+          end
+      end
     end
   end
 
-  def handle_call({method, endpoint, data, params, format}, _from, state) when method in [:post, :put, :patch] do
-    case state do
-      %{csrf: csrf_token, jwt: jwt} ->
-        headers = auth_headers(csrf_token, jwt)
-        opts = [url: endpoint, params: params, connect_options: [timeout: @connect_timeout]]
-        opts = case format do
-          :json -> [{:json, data}, {:headers, headers} | opts]
-          :uri_list -> [{:body, data}, {:headers, [{"Content-Type", "text/uri-list"} | headers]} | opts]
-        end
-        case method do
-          :post ->
-            Req.post(base_req(), opts)
-          :put ->
-            Req.put(base_req(), opts)
-          :patch ->
-            Req.patch(base_req(), opts)
-        end
-        |> handle_request_call_response(state)
-      %{} -> {:reply, {:error, :unauthenticated}, %{}}
+  defp csrf_headers(token) do
+    [{"x-xsrf-token", token}, {"cookie", "DSPACE-XSRF-COOKIE=" <> token}]
+  end
+
+  defp csrf_token(response) do
+    case Req.Response.get_header(response, "dspace-xsrf-token") do
+      [token] -> if valid_token?(token), do: token
+      _ -> nil
     end
   end
 
-  def handle_call({:get, endpoint, params}, _from, state) do
-    case state do
-      %{csrf: csrf_token, jwt: jwt} ->
-        Req.get(
-          base_req(),
-          url: endpoint,
-          params: params,
-          headers: auth_headers(csrf_token, jwt),
-          connect_options: [timeout: @connect_timeout]
-        )
-        |> handle_request_call_response(state)
-      %{} -> {:reply, {:error, :unauthenticated}, %{}}
+  defp valid_token?(token),
+    do: token != "" and not String.contains?(token, [" ", "\t", "\r", "\n", ";"])
+
+  # DSpaceAccessDeniedHandler can rotate the token directly on a CSRF rejection.
+  defp refresh_csrf(config, response) do
+    case csrf_token(response) do
+      nil -> fetch_csrf(config)
+      token -> {:ok, token}
     end
   end
 
-  defp handle_request_call_response(response, state) do
-    state = case response do
-      %Req.Response{headers: %{"dspace-xsrf-token" => csrf_token}} ->
-        %{state | csrf: csrf_token}
-      _ -> state
+  defp csrf_rejected?(%{
+         status: 403,
+         body: %{"message" => "Access is denied. Invalid CSRF token."}
+       }),
+       do: true
+
+  defp csrf_rejected?(_), do: false
+
+  defp send_request(config, opts, stage) do
+    base = Req.new(Keyword.get(config, :req_options, []))
+
+    case Req.request(
+           base,
+           opts ++
+             [
+               base_url: config[:api_base_url],
+               retry: false,
+               redirect: false,
+               connect_options: [timeout: 100_000],
+               receive_timeout: 100_000
+             ]
+         ) do
+      {:ok, response} -> {:ok, response}
+      {:error, %Jason.DecodeError{}} -> error(stage, :invalid_response)
+      {:error, _} -> error(stage, :transport)
     end
-    case response do
-      {
-        :ok,
-        %Req.Response{
-          status: status,
-          body: data
-        }
-      } when status >= 200 and status <= 299  ->
-        {:reply, {:ok, data}, state}
-      {:ok, %Req.Response{status: 401}} ->
-        {:reply, {:error, :unauthenticated}, %{}}
-      {:ok, %Req.Response{} = response} ->
-        {:reply, {:error, response}, state}
-      {:error, exception} ->
-        {:reply, {:error, exception}, state}
-    end
+  rescue
+    ArgumentError -> error(stage, :configuration)
   end
 
-  def base_req_debug() do
-    Req.new(base_url: "http://localhost:8080")
+  defp http_error(stage, response) do
+    kind =
+      cond do
+        csrf_rejected?(response) -> :invalid_csrf
+        response.status == 403 -> :forbidden
+        response.status == 401 and stage == :login -> :invalid_credentials
+        response.status == 401 -> :unauthenticated
+        true -> :http
+      end
+
+    error(stage, kind, response.status)
   end
 
-  def base_req() do
-    Req.new(base_url: config(:api_base_url))
-  end
-
-  def config(key) do
-    Application.fetch_env!(:espikning, __MODULE__)
-    |> Keyword.get(key)
-  end
+  defp error(stage, kind, status \\ nil),
+    do: {:error, %{stage: stage, kind: kind, status: status}}
 end
