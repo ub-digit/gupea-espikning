@@ -6,6 +6,7 @@
 
 # General application configuration
 import Config
+config :phoenix, :filter_parameters, ["password", "espikning"]
 
 config :espikning,
   generators: [timestamp_type: :utc_datetime]
