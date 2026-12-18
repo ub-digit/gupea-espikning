@@ -4,6 +4,8 @@ defmodule EspikningWeb.SubmissionFailureTest do
   import ExUnit.CaptureLog
 
   @uuid "87cd75c6-40cf-4145-83da-8966f2207d9a"
+  @existing_user "cf5847ee-3f29-4207-a8c0-9cb2935b6fe0"
+  @new_user "df51c67e-9247-44cb-81eb-2ed8fb98e51d"
   @params %{
     espikning: %{
       collection_id: "collection|Doctoral",
@@ -33,22 +35,39 @@ defmodule EspikningWeb.SubmissionFailureTest do
     :ok
   end
 
-  defp workspace do
-    expect(
-      "/eperson/epersons/search/byEmail",
-      &Req.Test.json(&1, %{uuid: "cf5847ee-3f29-4207-a8c0-9cb2935b6fe0"})
-    )
+  defp expect_account(@existing_user) do
+    expect("/eperson/epersons/search/byEmail", &Req.Test.json(&1, %{uuid: @existing_user}))
+  end
 
-    expect(
-      "/authz/resourcepolicies/search/eperson",
-      &Req.Test.json(&1, %{_embedded: %{resourcepolicies: [%{action: "ADD"}]}})
-    )
+  defp expect_account(@new_user) do
+    expect("/eperson/epersons/search/byEmail", &send_resp(&1, 204, ""))
+
+    expect("/eperson/epersons", fn conn ->
+      assert conn.method == "POST"
+      {:ok, body, conn} = read_body(conn)
+      data = Jason.decode!(body)
+      assert data["email"] == @params.espikning.email
+      assert data["canLogIn"] == true
+      assert [%{"value" => "Private"}] = data["metadata"]["eperson.firstname"]
+      assert [%{"value" => "Student"}] = data["metadata"]["eperson.lastname"]
+      refute Map.has_key?(data, "password")
+      Req.Test.json(put_status(conn, 201), %{uuid: @new_user})
+    end)
+  end
+
+  defp workspace(user \\ @existing_user) do
+    expect_account(user)
+
+    expect("/authz/resourcepolicies/search/eperson", fn conn ->
+      assert fetch_query_params(conn).query_params["uuid"] == user
+      Req.Test.json(conn, %{_embedded: %{resourcepolicies: [%{action: "ADD"}]}})
+    end)
 
     expect("/submission/workspaceitems", &Req.Test.json(&1, %{id: 42}))
   end
 
-  defp populated_draft do
-    workspace()
+  defp populated_draft(user \\ @existing_user) do
+    workspace(user)
     expect("/submission/workspaceitems/42/item", &Req.Test.json(&1, %{uuid: @uuid}))
     expect("/core/items/#{@uuid}", &Req.Test.json(&1, %{}))
   end
@@ -73,6 +92,17 @@ defmodule EspikningWeb.SubmissionFailureTest do
     assert LazyHTML.text(doc) =~ "lookup_eperson"
     assert LazyHTML.text(doc) =~ "HTTP 403"
     refute Enum.any?(LazyHTML.query(doc, "#workspace-id"))
+    refute_received {:email, _}
+  end
+
+  test "failed EPerson creation stops before creating a draft or sending mail", %{conn: conn} do
+    expect("/eperson/epersons/search/byEmail", &send_resp(&1, 204, ""))
+    expect("/eperson/epersons", &send_resp(&1, 422, "sensitive response"))
+    doc = submit(conn)
+    assert LazyHTML.text(doc) =~ "create_eperson"
+    assert LazyHTML.text(doc) =~ "HTTP 422"
+    refute Enum.any?(LazyHTML.query(doc, "#workspace-id"))
+    refute_received {:email, _}
   end
 
   test "an item read failure preserves the workspace ID", %{conn: conn} do
@@ -112,10 +142,20 @@ defmodule EspikningWeb.SubmissionFailureTest do
     assert LazyHTML.text(submit(conn)) =~ "invalid_response"
   end
 
-  test "successful creation still delivers the welcome message once", %{conn: conn} do
-    populated_draft()
+  test "existing students receive one welcome message", %{conn: conn} do
+    assert_welcome(conn, @existing_user, true)
+  end
+
+  test "new students receive one welcome message without requesting a password", %{conn: conn} do
+    assert_welcome(conn, @new_user, false)
+  end
+
+  defp assert_welcome(conn, user, exists?) do
+    populated_draft(user)
     for _ <- 1..5, do: expect("/authz/resourcepolicies", &Req.Test.json(&1, %{}))
-    doc = post(conn, ~p"/create", @params) |> html_response(200) |> LazyHTML.from_document()
+    conn = post(conn, ~p"/create", @params)
+    assert conn.assigns.eperson_exists == exists?
+    doc = conn |> html_response(200) |> LazyHTML.from_document()
     assert LazyHTML.text(doc) =~ "2077/123"
     assert_received {:email, email}
     assert email.text_body =~ "2077/123"
@@ -125,14 +165,7 @@ defmodule EspikningWeb.SubmissionFailureTest do
   test "an ambiguous workspace failure is not replayed or presented as safe to repeat", %{
     conn: conn
   } do
-    expect("/eperson/epersons/search/byEmail", &send_resp(&1, 204, ""))
-
-    expect(
-      "/eperson/epersons",
-      &Req.Test.json(&1, %{uuid: "cf5847ee-3f29-4207-a8c0-9cb2935b6fe0"})
-    )
-
-    expect("/eperson/registrations", &send_resp(&1, 204, ""))
+    expect_account(@new_user)
 
     expect(
       "/authz/resourcepolicies/search/eperson",

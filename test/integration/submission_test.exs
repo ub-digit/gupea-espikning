@@ -81,12 +81,24 @@ defmodule Espikning.SubmissionIntegrationTest do
     assert Integration.get(student, path)["sections"]["upload"]["files"] in [nil, []]
   end
 
-  test "the controller sends the same Handle shown to staff through Mailpit", context do
+  test "a new student receives only the welcome email", context do
+    email = "#{Ecto.UUID.generate()}@example.test"
+    assert is_nil(Integration.person(context.admin, email))
+    assert_welcome_email(context, email)
+  end
+
+  test "an existing student receives the Handle shown to staff", context do
+    assert_welcome_email(context, "existing@example.test")
+  end
+
+  defp assert_welcome_email(context, email) do
+    mailbox = Req.new(base_url: "http://127.0.0.1:18025/api/v1", redirect: false)
+    previous = messages_for(mailbox, email)
     title = "Integration #{Ecto.UUID.generate()}"
 
     params = %{
       collection_id: context.collection <> "|Doctoral theses in medicine",
-      email: "existing@example.test",
+      email: email,
       firstname: "Test",
       lastname: "Student",
       title: title
@@ -99,11 +111,18 @@ defmodule Espikning.SubmissionIntegrationTest do
 
     [handle] = Regex.run(~r{2077/[0-9]+}, LazyHTML.text(page))
 
-    mailbox = Req.new(base_url: "http://127.0.0.1:18025/api/v1", redirect: false)
-    [latest | _] = Req.get!(mailbox, url: "/messages").body["messages"]
-    message = Req.get!(mailbox, url: "/message/" <> latest["ID"]).body
-    assert [%{"Address" => "existing@example.test"}] = message["To"]
+    assert [id] = messages_for(mailbox, email) -- previous
+    message = Req.get!(mailbox, url: "/message/" <> id).body
+    assert [%{"Address" => ^email}] = message["To"]
     assert message["Text"] =~ title
     assert message["Text"] =~ "hdl.handle.net/" <> handle
+    assert message["Text"] =~ "Logga in med ditt GU-konto"
+    assert message["Text"] =~ "Log in with your GU account"
+  end
+
+  defp messages_for(mailbox, email) do
+    response = Req.get!(mailbox, url: "/search", params: [query: "to:" <> email])
+    assert response.status == 200
+    Enum.map(response.body["messages"], & &1["ID"])
   end
 end

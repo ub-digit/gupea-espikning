@@ -67,19 +67,8 @@ defmodule Espikning.DSpaceAPI do
       "type" => "eperson"
     }
 
-    with {:ok, %{"uuid" => uuid} = eperson} <- Client.post("/eperson/epersons", eperson_data),
-         {:ok, _registration} <-
-           Client.post(
-             "/eperson/registrations",
-             %{
-               "user" => uuid,
-               "email" => email,
-               "type" => "registration"
-             },
-             accountRequestType: "forgot"
-           ) do
-      {:ok, eperson}
-    end
+    # Students sign in through GU OIDC. Creating the EPerson is enough to assign the draft.
+    Client.post("/eperson/epersons", eperson_data)
   end
 
   def create_eperson_policy(eperson_uuid, resource_uuid, action) do

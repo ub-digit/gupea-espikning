@@ -74,8 +74,10 @@ test passwords to exercise access control without a GU identity provider.
 DSpace's early identifier registration is disabled. The tests compare the
 manual Handle and submitter changes with REST, verify metadata and permissions,
 upload and remove a file, and compare the welcome email with the staff page.
+For both new and existing students, the tests check that Mailpit receives
+exactly one new message for the recipient and that it contains the bilingual
+GU login instructions and the draft's Handle.
 
 These tests stop at the draft. GU login, frontend links, workflow approval,
 archival and public Handle resolution still require staging checks. The
-frontend URL in test emails is a placeholder. The existing student password
-reset request remains in place until T2.
+frontend URL in test emails is a placeholder.
