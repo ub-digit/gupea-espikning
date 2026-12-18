@@ -1,6 +1,7 @@
 defmodule EspikningWeb.EspikningController do
   use EspikningWeb, :controller
 
+  import Phoenix.Component, only: [to_form: 1]
   require Logger
 
   alias Espikning.Espikningar
@@ -11,29 +12,33 @@ defmodule EspikningWeb.EspikningController do
 
   def new(conn, params) do
     changeset = Espikningar.change_espikning(%ES{}, Map.get(params, "espikning", %{}))
-    collections = Espikningar.db().collections_options()
-    render(conn, :new, collections: collections, changeset: changeset)
+    render_form(conn, changeset)
   end
 
-  def confirm(conn, %{"espikning" => espikning_params}) do
-    case Espikningar.validate_espikning(%ES{}, espikning_params) do
-      {:ok, _changes} ->
-        # Hack
-        changeset = Espikningar.change_espikning(%ES{}, espikning_params)
+  defp render_form(conn, changeset) do
+    render(conn, :new,
+      collections: Espikningar.db().collections_options(),
+      selected_collection: Ecto.Changeset.get_field(changeset, :collection_id),
+      form: to_form(changeset)
+    )
+  end
 
-        [_collection_uuid, collection_name] =
-          changeset.changes.collection_id |> String.split("|", parts: 2)
+  defp invalid_collection(conn, params) do
+    changeset =
+      Espikningar.change_espikning(%ES{}, params)
+      |> Ecto.Changeset.add_error(:collection_id, "Välj en samling i listan.")
 
-        render(
-          conn,
-          :confirm,
-          changeset: changeset,
-          collection_name: collection_name
-        )
+    render_form(conn, %{changeset | action: :validate})
+  end
 
-      {:error, changeset} ->
-        collections = Espikningar.db().collections_options()
-        render(conn, :new, collections: collections, changeset: changeset)
+  def confirm(conn, %{"espikning" => params}) do
+    with {:ok, validated} <- Espikningar.validate_espikning(%ES{}, params),
+         {:ok, name} <- Espikningar.collection_name(validated.collection_id) do
+      form = to_form(Espikningar.change_espikning(validated))
+      render(conn, :confirm, form: form, collection_name: name)
+    else
+      {:error, :invalid_collection} -> invalid_collection(conn, params)
+      {:error, changeset} -> render_form(conn, changeset)
     end
   end
 
@@ -48,10 +53,8 @@ defmodule EspikningWeb.EspikningController do
   def create(conn, %{"espikning" => params}) do
     case Espikningar.validate_espikning(%ES{}, params) do
       {:ok, validated} ->
-        [uuid, collection_name] = String.split(validated.collection_id, "|", parts: 2)
-
         espikning = %{
-          collection_uuid: uuid,
+          collection_uuid: validated.collection_id,
           email: String.trim(validated.email),
           title: String.trim(validated.title),
           firstname: String.trim(validated.firstname),
@@ -72,20 +75,20 @@ defmodule EspikningWeb.EspikningController do
           render(conn, :create,
             espikning: espikning,
             eperson_exists: exists?,
-            collection_name: collection_name,
+            collection_name: draft.collection_name,
             handle: draft.handle
           )
         else
+          {:error, :invalid_collection} ->
+            invalid_collection(conn, params)
+
           {:error, failure} ->
             Logger.error("Espikning failed #{inspect(failure)}")
             render(conn, :failure, failure: failure, draft: failure.draft)
         end
 
       {:error, changeset} ->
-        render(conn, :new,
-          collections: Espikningar.db().collections_options(),
-          changeset: changeset
-        )
+        render_form(conn, changeset)
     end
   end
 end

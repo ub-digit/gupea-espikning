@@ -51,6 +51,30 @@ defmodule Espikning.SubmissionIntegrationTest do
     draft
   end
 
+  test "a non-doctoral collection is rejected before creating an EPerson", context do
+    reports =
+      Integration.get(context.admin, "/core/collections")["_embedded"]["collections"]
+      |> Enum.find(&(&1["name"] == "Research reports"))
+
+    email = "#{Ecto.UUID.generate()}@example.test"
+
+    params = %{
+      collection_id: reports["uuid"],
+      email: email,
+      firstname: "Test",
+      lastname: "Student",
+      title: "Test"
+    }
+
+    page =
+      post(context.conn, ~p"/create", %{espikning: params})
+      |> html_response(200)
+      |> LazyHTML.from_document()
+
+    assert Enum.any?(LazyHTML.query(page, "#espikning_collection_id.select-error"))
+    assert is_nil(Integration.person(context.admin, email))
+  end
+
   test "a new account receives ownership without a local password", context do
     email = "#{Ecto.UUID.generate()}@example.test"
     assert is_nil(Integration.person(context.admin, email))
@@ -97,7 +121,7 @@ defmodule Espikning.SubmissionIntegrationTest do
     title = "Integration #{Ecto.UUID.generate()}"
 
     params = %{
-      collection_id: context.collection <> "|Doctoral theses in medicine",
+      collection_id: context.collection,
       email: email,
       firstname: "Test",
       lastname: "Student",
@@ -109,7 +133,14 @@ defmodule Espikning.SubmissionIntegrationTest do
       |> html_response(200)
       |> LazyHTML.from_document()
 
-    [handle] = Regex.run(~r{2077/[0-9]+}, LazyHTML.text(page))
+    collection = Integration.get(context.admin, "/core/collections/#{context.collection}")
+    label = LazyHTML.text(LazyHTML.query(page, "#collection-name"))
+    assert label =~ collection["name"]
+    assert label =~ collection["handle"]
+
+    handle = LazyHTML.text(LazyHTML.query(page, "#draft-handle"))
+    assert handle =~ ~r{^2077/[0-9]+$}
+    refute handle == collection["handle"]
 
     assert [id] = messages_for(mailbox, email) -- previous
     message = Req.get!(mailbox, url: "/message/" <> id).body

@@ -13,15 +13,25 @@ defmodule Espikning.Espikningar do
 
   def db, do: Application.get_env(:espikning, :dspace_db, DSpaceDB)
 
+  def collection_name(uuid) do
+    case List.keyfind(db().collections_options(), uuid, 1) do
+      {name, ^uuid} -> {:ok, name}
+      nil -> {:error, :invalid_collection}
+    end
+  end
+
   def create_espikning(%{collection_uuid: collection} = params) do
-    with {:ok, {eperson, exists?}} <- find_or_create_eperson(params),
+    # Recheck eligibility before any writes, even if the form was already confirmed.
+    with {:ok, name} <- collection_name(collection),
+         {:ok, {eperson, exists?}} <- find_or_create_eperson(params),
          :ok <- ensure_collection_access(eperson, collection),
          {:ok, workspace} <-
            step(:create_workspace, %{}, fn ->
              DSpaceAPI.create_workspace_item(collection)
            end),
-         {:ok, id} <- workspace_id(workspace) do
-      populate_draft(%{workspace_id: id}, eperson, params, exists?)
+         {:ok, id} <- workspace_id(workspace),
+         {:ok, draft} <- populate_draft(%{workspace_id: id}, eperson, params) do
+      {:ok, Map.put(draft, :collection_name, name), "/submit/#{collection}/#{id}", exists?}
     end
   end
 
@@ -36,7 +46,7 @@ defmodule Espikning.Espikningar do
 
   defp workspace_id(_), do: failure(:create_workspace, %{}, :invalid_response)
 
-  defp populate_draft(draft, eperson, params, exists?) do
+  defp populate_draft(draft, eperson, params) do
     metadata = %{
       "dc.title" => params.title,
       "dc.contributor.author" => "#{params.lastname}, #{params.firstname}"
@@ -56,7 +66,7 @@ defmodule Espikning.Espikningar do
            step(:metadata, draft, fn -> DSpaceAPI.set_item_metadata(uuid, metadata, "add") end),
          {:ok, _} <-
            step(:item_policies, draft, fn -> DSpaceAPI.create_eperson_policies(eperson, uuid) end) do
-      {:ok, draft, "/submit/#{params.collection_uuid}/#{draft.workspace_id}", exists?}
+      {:ok, draft}
     end
   end
 

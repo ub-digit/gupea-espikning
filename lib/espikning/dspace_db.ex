@@ -17,7 +17,9 @@ defmodule Espikning.DSpaceDB do
 
   def collections_options() do
     list_collections()
-    |> Enum.map(fn {_id, uuid, handle, title, parent_title} -> {collection_option_text(handle, title, parent_title), "#{uuid}|#{collection_option_text(handle, title, parent_title)}"} end)
+    |> Enum.map(fn {_id, uuid, handle, title, parent_title} ->
+      {collection_option_text(handle, title, parent_title), uuid}
+    end)
     |> Enum.sort()
   end
 

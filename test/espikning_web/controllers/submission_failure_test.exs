@@ -8,7 +8,7 @@ defmodule EspikningWeb.SubmissionFailureTest do
   @new_user "df51c67e-9247-44cb-81eb-2ed8fb98e51d"
   @params %{
     espikning: %{
-      collection_id: "collection|Doctoral",
+      collection_id: "32ce075e-1967-41fc-9e92-f22e213c15cf",
       email: "private@example.test",
       firstname: "Private",
       lastname: "Student",
@@ -113,12 +113,30 @@ defmodule EspikningWeb.SubmissionFailureTest do
     refute Enum.any?(LazyHTML.query(doc, "#item-uuid"))
   end
 
+  test "a failed collection grant identifies ADD before workspace creation", %{conn: conn} do
+    expect_account(@existing_user)
+
+    expect(
+      "/authz/resourcepolicies/search/eperson",
+      &Req.Test.json(&1, %{page: %{totalElements: 0}})
+    )
+
+    expect("/authz/resourcepolicies", &send_resp(&1, 403, "sensitive response"))
+
+    doc = submit(conn)
+    assert LazyHTML.text(doc) =~ "collection_policy"
+    assert LazyHTML.text(LazyHTML.query(doc, "#policy-action")) =~ "ADD"
+    refute Enum.any?(LazyHTML.query(doc, "#workspace-id"))
+    refute_received {:email, _}
+  end
+
   test "a partial policy failure preserves identifiers and HTTP status", %{conn: conn} do
     populated_draft()
     expect("/authz/resourcepolicies", &Req.Test.json(&1, %{}))
     expect("/authz/resourcepolicies", &send_resp(&1, 403, "sensitive response"))
     doc = submit(conn)
     assert Enum.any?(LazyHTML.query(doc, "#partial-draft"))
+    assert LazyHTML.text(LazyHTML.query(doc, "#policy-action")) =~ "READ"
     assert LazyHTML.text(doc) =~ "HTTP 403"
     assert LazyHTML.text(LazyHTML.query(doc, "#item-uuid")) =~ @uuid
     assert LazyHTML.text(LazyHTML.query(doc, "#draft-handle")) =~ "2077/123"
@@ -156,6 +174,7 @@ defmodule EspikningWeb.SubmissionFailureTest do
     conn = post(conn, ~p"/create", @params)
     assert conn.assigns.eperson_exists == exists?
     doc = conn |> html_response(200) |> LazyHTML.from_document()
+    assert LazyHTML.text(LazyHTML.query(doc, "#collection-name")) == "Doctoral"
     assert LazyHTML.text(doc) =~ "2077/123"
     assert_received {:email, email}
     assert email.text_body =~ "2077/123"
