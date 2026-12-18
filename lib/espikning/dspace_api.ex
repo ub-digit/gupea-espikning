@@ -83,12 +83,12 @@ defmodule Espikning.DSpaceAPI do
         "type" => "resourcepolicy"
       }
 
-      Client.post(
-        "/authz/resourcepolicies",
-        policy_data,
-        resource: resource_uuid,
-        eperson: eperson_uuid
-      )
+      params = [resource: resource_uuid, eperson: eperson_uuid]
+
+      case Client.post("/authz/resourcepolicies", policy_data, params) do
+        {:error, reason} -> {:error, Map.put(reason, :policy_action, action)}
+        success -> success
+      end
     end
   end
 

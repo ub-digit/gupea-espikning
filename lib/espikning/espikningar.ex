@@ -114,8 +114,9 @@ defmodule Espikning.Espikningar do
       {:ok, _} = success ->
         success
 
-      {:error, %{stage: stage, kind: kind, status: status}} ->
-        {:error, %{step: name, draft: draft, stage: stage, kind: kind, status: status}}
+      {:error, %{stage: _, kind: _, status: _} = reason} ->
+        details = Map.take(reason, [:stage, :kind, :status, :policy_action])
+        {:error, Map.merge(details, %{step: name, draft: draft})}
 
       {:error, reason} when is_atom(reason) ->
         failure(name, draft, reason)

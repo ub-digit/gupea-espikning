@@ -21,6 +21,9 @@
     </p>
     <div class="space-y-1 break-words rounded-lg bg-slate-100 p-4 text-sm text-slate-900">
       <p>Steg · {@failure.step} {@failure.stage}</p>
+      <p :if={@failure[:policy_action]} id="policy-action">
+        Behörighet · {@failure.policy_action}
+      </p>
       <p>Fel · {@failure.kind} <span :if={@failure.status}>(HTTP {@failure.status})</span></p>
       <p :if={@draft[:workspace_id]} id="workspace-id">Utkast · {@draft.workspace_id}</p>
       <p :if={@draft[:item_uuid]} id="item-uuid">Item UUID · {@draft.item_uuid}</p>
