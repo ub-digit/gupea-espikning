@@ -48,6 +48,14 @@ defmodule Espikning.DSpaceIntegrationTest do
            )
   end
 
+  test "assigning a submitter returns an error when the item does not exist", %{admin: admin} do
+    %{"uuid" => student} = Integration.person(admin, "existing@example.test")
+    missing_item = Ecto.UUID.generate()
+
+    assert {:error, :set_item_submitter_not_found} =
+             DSpaceDB.set_item_submitter(missing_item, student)
+  end
+
   test "SQL transfers ownership and allocates unique early Handles visible to REST", %{
     admin: admin
   } do

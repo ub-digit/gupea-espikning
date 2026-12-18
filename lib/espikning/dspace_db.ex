@@ -1,7 +1,6 @@
 defmodule Espikning.DSpaceDB do
   @moduledoc """
-  Espikning.DSpaceDB handles all workaounds requireing writing to
-  or reading from the DSpace database
+  Reads GUPEA collections and updates draft items directly in DSpace's database.
   """
 
   import Ecto.Query
@@ -29,6 +28,15 @@ defmodule Espikning.DSpaceDB do
     "#{truncate(title)} (handle: #{handle})"
   end
 
+  @doc """
+  Assigns the doctoral student as the draft's submitter.
+
+  DSpace initially records the authenticated service account as the submitter.
+  The REST workflow used by Espikning cannot assign a different EPerson, so
+  we update the underlying item's `submitter_id` using its UUID.
+
+  Returns `{:error, :set_item_submitter_not_found}` if the item does not exist.
+  """
   def set_item_submitter(item_uuid, eperson_uuid) do
     item_uuid = UUID.string_to_binary!(item_uuid)
     eperson_uuid = UUID.string_to_binary!(eperson_uuid)
@@ -43,6 +51,16 @@ defmodule Espikning.DSpaceDB do
     end
   end
 
+  @doc """
+  Allocates a GUPEA Handle for a new draft using DSpace's database sequences.
+
+  The confirmation page and welcome email need the permanent URL before
+  publication. GUPEA keeps `identifiers.submission.register` disabled, so
+  DSpace normally assigns the Handle at archival. Inserting it here lets
+  Espikning reserve it early for doctoral theses only.
+
+  Call once for a newly created item that has no Handle.
+  """
   def create_item_handle(item_uuid) do
     Repo.transact(fn ->
       handle_id = from("handle_id_seq", select: fragment("nextval('handle_id_seq')"))
